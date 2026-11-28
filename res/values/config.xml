@@ -16,4 +16,10 @@
 
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
     <bool name="config_useSoftwareRenderingForAudio" translatable="false">true</bool>
+
+    <!-- Audio HAL parameters that make the HAL play FM itself. When set, the
+         app opens no tuner input, patch or software rendering; it keeps a
+         silent track playing so the output follows the selected device. -->
+    <string name="config_fmAudioHalOnParameters" translatable="false"></string>
+    <string name="config_fmAudioHalOffParameters" translatable="false"></string>
 </resources>
