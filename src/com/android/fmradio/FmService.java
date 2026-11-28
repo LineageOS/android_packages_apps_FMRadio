@@ -37,6 +37,7 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.media.AudioDevicePort;
 import android.media.AudioDevicePortConfig;
+import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioManager.OnAudioFocusChangeListener;
@@ -512,7 +513,9 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
         mIsRender = false;
         // HACK: Set volume to 0 to squelch any output between the call to
         // stopRender and the render thread calling AudioTrack.stop
-        mAudioTrack.setVolume(0.0f);
+        if (mAudioTrack != null) {
+            mAudioTrack.setVolume(0.0f);
+        }
     }
 
     private synchronized void createRenderThread() {
@@ -523,6 +526,9 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
     }
 
     private synchronized void exitRenderThread() {
+        if (mRenderThread == null) {
+            return;
+        }
         mRenderThread.interrupt();
         try {
             mRenderThread.join();
@@ -541,6 +547,12 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
     private static final int RECORD_BUF_SIZE = AudioRecord.getMinBufferSize(SAMPLE_RATE,
             CHANNEL_CONFIG, AUDIO_FORMAT);
     private boolean mIsRender = false;
+
+    // Audio HAL plays FM on its own, see config_fmAudioHalOnParameters
+    private boolean mHalFmAudio = false;
+    private String mHalFmOnParameters;
+    private String mHalFmOffParameters;
+    private AudioTrack mHalRouteTrack = null;
 
     AudioDevicePort mAudioSource = null;
     AudioDevicePort mAudioSink = null;
@@ -1205,6 +1217,12 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
             return;
         }
 
+        if (mAudioRecord == null) {
+            Log.w(TAG, "startRecording, no FM capture with HAL FM audio");
+            onRecorderError(FmRecorder.ERROR_RECORDER_INTERNAL);
+            return;
+        }
+
         if (mFmRecorder == null) {
             mFmRecorder = new FmRecorder(mAudioRecord.getFormat());
             mFmRecorder.registerRecorderStateListener(FmService.this);
@@ -1396,8 +1414,14 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
         // set speaker to default status, avoid setting->clear data.
         setForceUse(mIsSpeakerUsed);
 
-        initAudioRecordSink();
-        createRenderThread();
+        mHalFmOnParameters = getString(R.string.config_fmAudioHalOnParameters);
+        mHalFmOffParameters = getString(R.string.config_fmAudioHalOffParameters);
+        mHalFmAudio = !TextUtils.isEmpty(mHalFmOnParameters);
+
+        if (!mHalFmAudio) {
+            initAudioRecordSink();
+            createRenderThread();
+        }
     }
 
     private void registerAudioPortUpdateListener() {
@@ -1486,6 +1510,10 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
          */
         @Override
         public void onAudioPatchListUpdate(AudioPatch[] patchList) {
+            if (mHalFmAudio) {
+                return;
+            }
+
             if (mPowerStatus != POWER_UP) {
                 Log.d(TAG, "onAudioPatchListUpdate, not power up");
                 return;
@@ -1616,6 +1644,10 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
         releaseAudioPatch();
         releaseAudioRecorder();
         releaseAudioTrack();
+        if (mHalRouteTrack != null) {
+            mHalRouteTrack.release();
+            mHalRouteTrack = null;
+        }
         unregisterAudioPortUpdateListener();
         super.onDestroy();
     }
@@ -1819,6 +1851,11 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
      * @param enable true, open FM audio; false, close FM audio;
      */
     private void enableFmAudio(boolean enable) {
+        if (mHalFmAudio) {
+            enableHalFmAudio(enable);
+            return;
+        }
+
         if (enable) {
             if ((mPowerStatus != POWER_UP) || !mIsAudioFocusHeld) {
                 Log.d(TAG, "enableFmAudio, current not available return.mIsAudioFocusHeld:"
@@ -1834,7 +1871,54 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
         }
     }
 
+    private void enableHalFmAudio(boolean enable) {
+        if (enable) {
+            if ((mPowerStatus != POWER_UP) || !mIsAudioFocusHeld) {
+                return;
+            }
+            if (mHalRouteTrack == null) {
+                mHalRouteTrack = createSilentTrack();
+            }
+            // Route the media output first: the HAL picks the FM path
+            // from the device that output is on.
+            mHalRouteTrack.play();
+            mAudioManager.setParameters(mHalFmOnParameters);
+        } else {
+            if (!TextUtils.isEmpty(mHalFmOffParameters)) {
+                mAudioManager.setParameters(mHalFmOffParameters);
+            }
+            if (mHalRouteTrack != null) {
+                mHalRouteTrack.pause();
+            }
+        }
+    }
+
+    private AudioTrack createSilentTrack() {
+        final int frames = SAMPLE_RATE / 10;
+        final int bytes = frames * 4;
+        AudioTrack track = new AudioTrack.Builder()
+                .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build())
+                .setAudioFormat(new AudioFormat.Builder()
+                        .setEncoding(AUDIO_FORMAT)
+                        .setSampleRate(SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .build())
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(bytes)
+                .build();
+        track.write(new byte[bytes], 0, bytes);
+        track.setLoopPoints(0, frames, -1);
+        return track;
+    }
+
     private void startPatchOrRender() {
+        if (mHalFmAudio) {
+            return;
+        }
+
         ArrayList<AudioPatch> patches = new ArrayList<AudioPatch>();
         mAudioManager.listAudioPatches(patches);
         if (mAudioPatch == null) {
