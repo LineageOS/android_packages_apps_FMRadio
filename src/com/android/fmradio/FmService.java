@@ -477,6 +477,10 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
     public void setSpeakerPhoneOn(boolean isSpeaker) {
         Log.d(TAG, "setSpeakerPhoneOn " + isSpeaker);
         setForceUse(isSpeaker);
+        if (mHalFmAudio) {
+            // Speaker and headset keep their own media volume.
+            mFmServiceHandler.postDelayed(this::applyHalFmVolume, 300);
+        }
     }
 
     /**
@@ -554,6 +558,8 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
     private String mHalFmOffParameters;
     private AudioTrack mHalRouteTrack = null;
     private Thread mHalRecordThread = null;
+    private BroadcastReceiver mHalVolumeReceiver = null;
+    private static final int HAL_FM_MAX_VOLUME = 15;
 
     AudioDevicePort mAudioSource = null;
     AudioDevicePort mAudioSink = null;
@@ -1647,6 +1653,7 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
         releaseWakeLock();
         releaseAudioPatch();
         stopHalRecordThread();
+        unregisterHalVolumeReceiver();
         releaseAudioRecorder();
         releaseAudioTrack();
         if (mHalRouteTrack != null) {
@@ -1888,7 +1895,10 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
             // from the device that output is on.
             mHalRouteTrack.play();
             mAudioManager.setParameters(mHalFmOnParameters);
+            registerHalVolumeReceiver();
+            applyHalFmVolume();
         } else {
+            unregisterHalVolumeReceiver();
             if (!TextUtils.isEmpty(mHalFmOffParameters)) {
                 mAudioManager.setParameters(mHalFmOffParameters);
             }
@@ -1951,6 +1961,46 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
             }
         }
         releaseAudioRecorder();
+    }
+
+    /*
+     * The HAL plays FM at a fixed codec gain, so follow the media volume with
+     * the tuner gain, as the stock FM app does.
+     */
+    private void applyHalFmVolume() {
+        if (mPowerStatus != POWER_UP) {
+            return;
+        }
+        int max = mAudioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        int index = mAudioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        int volume = max > 0 ? (index * HAL_FM_MAX_VOLUME + max / 2) / max : 0;
+        Log.d(TAG, "applyHalFmVolume " + index + "/" + max + " -> " + volume);
+        FmNative.setVolume(volume);
+    }
+
+    private void registerHalVolumeReceiver() {
+        if (mHalVolumeReceiver != null) {
+            return;
+        }
+        mHalVolumeReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent.getIntExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, -1)
+                        == AudioManager.STREAM_MUSIC) {
+                    applyHalFmVolume();
+                }
+            }
+        };
+        registerReceiver(mHalVolumeReceiver,
+                new IntentFilter(AudioManager.VOLUME_CHANGED_ACTION),
+                Context.RECEIVER_NOT_EXPORTED);
+    }
+
+    private void unregisterHalVolumeReceiver() {
+        if (mHalVolumeReceiver != null) {
+            unregisterReceiver(mHalVolumeReceiver);
+            mHalVolumeReceiver = null;
+        }
     }
 
     private AudioTrack createSilentTrack() {

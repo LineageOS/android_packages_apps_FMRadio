@@ -137,6 +137,16 @@ public class FmNative {
     static native int setMute(boolean mute);
 
     /**
+     * Set the tuner output gain step (0 - 15), for audio HALs that play FM
+     * themselves (see config_fmAudioHalOnParameters). Not provided by all
+     * FM JNI libraries.
+     *
+     * @param volume gain step
+     * @return (true, success; false, failed)
+     */
+    static native boolean setVolume(int volume);
+
+    /**
      * Inquiry if RDS is support in driver
      *
      * @return (1, support; 0, NOT support; -1, error)
