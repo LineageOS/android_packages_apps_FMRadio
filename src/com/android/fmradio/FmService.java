@@ -553,6 +553,7 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
     private String mHalFmOnParameters;
     private String mHalFmOffParameters;
     private AudioTrack mHalRouteTrack = null;
+    private Thread mHalRecordThread = null;
 
     AudioDevicePort mAudioSource = null;
     AudioDevicePort mAudioSink = null;
@@ -1217,10 +1218,10 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
             return;
         }
 
-        if (mAudioRecord == null) {
-            Log.w(TAG, "startRecording, no FM capture with HAL FM audio");
-            onRecorderError(FmRecorder.ERROR_RECORDER_INTERNAL);
-            return;
+        if (mHalFmAudio && mAudioRecord == null) {
+            // Only capture while recording: the HAL plays FM itself.
+            mAudioRecord = new AudioRecord(MediaRecorder.AudioSource.RADIO_TUNER,
+                    SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT, RECORD_BUF_SIZE);
         }
 
         if (mFmRecorder == null) {
@@ -1230,6 +1231,9 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
 
         if (isSdcardReady(sRecordingSdcard)) {
             mFmRecorder.startRecording(mContext);
+            if (mHalFmAudio) {
+                startHalRecordThread();
+            }
             if (mAudioPatch != null) {
                 Log.d(TAG, "Switching to SW rendering on recording start");
                 releaseAudioPatch();
@@ -1642,6 +1646,7 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
         exitRenderThread();
         releaseWakeLock();
         releaseAudioPatch();
+        stopHalRecordThread();
         releaseAudioRecorder();
         releaseAudioTrack();
         if (mHalRouteTrack != null) {
@@ -1891,6 +1896,61 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
                 mHalRouteTrack.pause();
             }
         }
+    }
+
+    private synchronized void startHalRecordThread() {
+        if (mHalRecordThread != null || mAudioRecord == null) {
+            return;
+        }
+        final AudioRecord record = mAudioRecord;
+        mHalRecordThread = new Thread("FmHalRecord") {
+            @Override
+            public void run() {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+                byte[] buffer = new byte[RECORD_BUF_SIZE];
+                record.startRecording();
+                while (!isInterrupted()) {
+                    int size = record.read(buffer, 0, buffer.length);
+                    if (size < 0) {
+                        Log.e(TAG, "FmHalRecord read error " + size);
+                        break;
+                    }
+                    FmRecorder recorder = mFmRecorder;
+                    if (size > 0 && recorder != null) {
+                        byte[] data = new byte[size];
+                        System.arraycopy(buffer, 0, data, 0, size);
+                        recorder.encode(data);
+                    }
+                }
+                try {
+                    record.stop();
+                } catch (IllegalStateException e) {
+                    Log.e(TAG, "FmHalRecord stop failed");
+                }
+            }
+        };
+        mHalRecordThread.start();
+    }
+
+    private void stopHalRecordThread() {
+        Thread thread;
+        synchronized (this) {
+            thread = mHalRecordThread;
+            mHalRecordThread = null;
+        }
+        if (thread != null) {
+            thread.interrupt();
+            // A recorder error can stop recording from the thread itself.
+            if (thread == Thread.currentThread()) {
+                return;
+            }
+            try {
+                thread.join();
+            } catch (InterruptedException e) {
+                Log.e(TAG, "Failed to join FmHalRecord");
+            }
+        }
+        releaseAudioRecorder();
     }
 
     private AudioTrack createSilentTrack() {
@@ -2165,6 +2225,10 @@ public class FmService extends Service implements FmRecorder.OnRecorderStateChan
         bundle.putInt(FmListener.CALLBACK_FLAG, FmListener.LISTEN_RECORDSTATE_CHANGED);
         bundle.putInt(FmListener.KEY_RECORDING_STATE, state);
         notifyActivityStateChanged(bundle);
+
+        if (state == FmRecorder.STATE_IDLE && mHalFmAudio) {
+            stopHalRecordThread();
+        }
 
         if (state == FmRecorder.STATE_IDLE) { // stopped recording?
             if (mPowerStatus == POWER_UP) { // playing?
