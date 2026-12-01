@@ -42,7 +42,7 @@
     <string name="fm_over_start_record">開始錄音</string>
     <string name="fm_over_record_list">已儲存的錄音</string>
     <string name="fm_station_list_menu_refresh">重新整理</string>
-    <string name="fm_no_headset_text">如要開始收聽，請插上耳機 (用作天線)。</string>
+    <string name="fm_no_headset_text">如要開始收聽，請插上耳機（用作天線）。</string>
     <string name="station_title">電台</string>
     <string name="station_searching_tips">正在取得電台</string>
     <string name="station_empty_text">未找到任何電台</string>

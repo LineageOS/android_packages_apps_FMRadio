@@ -15,6 +15,12 @@
      limitations under the License.
 -->
 <resources>
+    <string name="notif_previous">上一個電台</string>
+    <string name="notif_stop">停止</string>
+    <string name="notif_next">下一個電台</string>
+    <string name="channel_playback_name">FM 播放</string>
     <string name="channel_playback_description">通知列中的 FM 播放控制項</string>
+    <string name="channel_record_name">FM 錄音機</string>
+    <string name="channel_record_description">通知列中的 FM 收音機錄音控制項</string>
     <string name="missing_required_permission">權限遭拒。您可以在「設定 &gt; 應用程式」中更改權限。</string>
 </resources>
